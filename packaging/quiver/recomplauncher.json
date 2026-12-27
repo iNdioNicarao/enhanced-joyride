@@ -35,7 +35,7 @@
       "id": "dlc1",
       "role": "dlc",
       "optional": true,
-      "label": "GTA: London 1969 (.cue, .iso, or disc folder)",
+      "label": "Grand Theft Auto: London 1969 (.cue, .iso, or disc folder)",
       "help": "Optional Mission Pack #1 (1999). Pick the .cue sheet (with .bin tracks beside it) to rip full CD music, an .iso image, or an unpacked disc folder.",
       "formats": [
         {
@@ -54,7 +54,7 @@
       "id": "dlc2",
       "role": "dlc",
       "optional": true,
-      "label": "GTA: London 1961 (GTAL1961.EXE)",
+      "label": "Grand Theft Auto: London 1961 (GTAL1961.EXE)",
       "help": "Optional Mission Pack #2 freeware installer (requires GTA: London 1969).",
       "formats": [
         {
@@ -171,7 +171,7 @@
     },
     {
       "id": "london1969",
-      "name": "GTA: London 1969",
+      "name": "Grand Theft Auto: London 1969",
       "args": [
         "--game=london1969"
       ],
@@ -186,7 +186,7 @@
     },
     {
       "id": "london1961",
-      "name": "GTA: London 1961",
+      "name": "Grand Theft Auto: London 1961",
       "args": [
         "--game=london1961"
       ],
