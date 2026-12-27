@@ -80,6 +80,14 @@ static int is_valid_gta1_dir(const char *dir) {
     return find_entry_ci(dir, "GTADATA", 1, NULL, 0);
 }
 
+static int is_valid_gta2_dir(const char *dir) {
+    if (!dir || !*dir || !is_dir(dir)) return 0;
+    if (!find_entry_ci(dir, "gta2.exe", 0, NULL, 0)) return 0;
+    if (!find_entry_ci(dir, "d3ddll.dll", 0, NULL, 0)) return 0;
+    if (!find_entry_ci(dir, "dmavideo.dll", 0, NULL, 0)) return 0;
+    return find_entry_ci(dir, "data", 1, NULL, 0);
+}
+
 static int read_trimmed(const char *path, char *out, size_t n) {
     FILE *f = fopen(path, "r");
     if (!f) return 0;
@@ -104,6 +112,15 @@ static int has_raw_gta1_data(const char *datadir) {
     if (is_valid_gta1_dir(cand)) return 1;
     snprintf(loc, sizeof loc, "%s/games/gta1/location", datadir);
     if (read_trimmed(loc, cand, sizeof cand) && is_valid_gta1_dir(cand)) return 1;
+    return 0;
+}
+
+static int has_raw_gta2_data(const char *datadir) {
+    char cand[PATH_MAX], loc[PATH_MAX];
+    snprintf(cand, sizeof cand, "%s/games/gta2/install", datadir);
+    if (is_valid_gta2_dir(cand)) return 1;
+    snprintf(loc, sizeof loc, "%s/games/gta2/location", datadir);
+    if (read_trimmed(loc, cand, sizeof cand) && is_valid_gta2_dir(cand)) return 1;
     return 0;
 }
 
@@ -174,23 +191,59 @@ int main(int argc, char **argv) {
     snprintf(setup_bin, sizeof setup_bin, "%s/enhanced-joyride-setup", macos_dir);
     snprintf(bundle_stamp_path, sizeof bundle_stamp_path, "%s/runtime/build-id.txt", resources_dir);
 
+    /* Forward `Enhanced Joyride.app ... prepare ...` directly to enhanced-joyride-setup
+     * (used by Quiver Launcher's macOS .app prepare flow and CLI users). */
+    if (argc >= 2 && strcmp(argv[1], "prepare") == 0) {
+        if (access(setup_bin, X_OK) != 0) {
+            show_box(SDL_MESSAGEBOX_ERROR, "Enhanced Joyride for Mac",
+                     "Missing Contents/MacOS/enhanced-joyride-setup inside application bundle.");
+            return 1;
+        }
+        char **prep_fwd = (char **)calloc((size_t)argc + 1, sizeof(char *));
+        if (!prep_fwd) return 1;
+        prep_fwd[0] = setup_bin;
+        for (int i = 1; i < argc; i++) prep_fwd[i] = argv[i];
+        prep_fwd[argc] = NULL;
+        execv(setup_bin, prep_fwd);
+        perror(setup_bin);
+        free(prep_fwd);
+        return 127;
+    }
+
     const char *cli_data_dir = NULL;
+    const char *cli_game = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strncmp(argv[i], "-psn_", 5)) continue;
         if (!strcmp(argv[i], "--data-dir") && i + 1 < argc) {
             cli_data_dir = argv[++i];
         } else if (!strncmp(argv[i], "--data-dir=", 11)) {
             cli_data_dir = argv[i] + 11;
+        } else if (!strcmp(argv[i], "--game") && i + 1 < argc) {
+            cli_game = argv[++i];
+        } else if (!strncmp(argv[i], "--game=", 7)) {
+            cli_game = argv[i] + 7;
         }
     }
 
     char datadir[PATH_MAX];
     resolve_data_dir(cli_data_dir, datadir, sizeof datadir);
 
+    const char *profile = (cli_game && *cli_game) ? cli_game : getenv("JOYRIDE_PROFILE");
+    int is_gta2 = (profile && *profile && strcasecmp(profile, "gta2") == 0);
+    if ((!profile || !*profile) && !has_raw_gta1_data(datadir) && has_raw_gta2_data(datadir)) {
+        is_gta2 = 1;
+    }
+
     char engine_bin[PATH_MAX], engine_stamp_path[PATH_MAX], fw_stamp_path[PATH_MAX];
-    snprintf(engine_bin, sizeof engine_bin, "%s/bin/enhanced-joyride-engine", datadir);
-    snprintf(engine_stamp_path, sizeof engine_stamp_path, "%s/bin/build-id.txt", datadir);
-    snprintf(fw_stamp_path, sizeof fw_stamp_path, "%s/bin/frameworks-path.txt", datadir);
+    if (is_gta2) {
+        snprintf(engine_bin, sizeof engine_bin, "%s/bin/enhanced-joyride-gta2", datadir);
+        snprintf(engine_stamp_path, sizeof engine_stamp_path, "%s/bin/gta2-build-id.txt", datadir);
+        snprintf(fw_stamp_path, sizeof fw_stamp_path, "%s/bin/gta2-frameworks-path.txt", datadir);
+    } else {
+        snprintf(engine_bin, sizeof engine_bin, "%s/bin/enhanced-joyride-engine", datadir);
+        snprintf(engine_stamp_path, sizeof engine_stamp_path, "%s/bin/build-id.txt", datadir);
+        snprintf(fw_stamp_path, sizeof fw_stamp_path, "%s/bin/frameworks-path.txt", datadir);
+    }
 
     char bundle_id[256] = "", engine_id[256] = "";
     int have_bundle_id = read_trimmed(bundle_stamp_path, bundle_id, sizeof bundle_id);
@@ -199,14 +252,24 @@ int main(int argc, char **argv) {
                       (have_bundle_id && (!have_engine_id || strcmp(bundle_id, engine_id) != 0));
 
     if (needs_build) {
-        if (!has_raw_gta1_data(datadir)) {
+        int have_raw = is_gta2 ? has_raw_gta2_data(datadir) : has_raw_gta1_data(datadir);
+        if (!have_raw) {
             char msg[1024];
-            snprintf(msg, sizeof msg,
-                "Enhanced Joyride for Mac needs your copy of Grand Theft Auto before first launch.\n\n"
-                "Run Easy Setup in Quiver Launcher, or run from Terminal:\n"
-                "  \"%s\" prepare --source <GTAINSTALLER.exe or Steam GTA folder>\n\n"
-                "Data directory:\n  %s",
-                setup_bin, datadir);
+            if (is_gta2) {
+                snprintf(msg, sizeof msg,
+                    "Enhanced Joyride for Mac needs your copy of Grand Theft Auto 2 before first launch.\n\n"
+                    "Run Easy Setup in Quiver Launcher, or run from Terminal:\n"
+                    "  \"%s\" prepare --gta2 <GTA2INSTALLER.exe or Steam GTA 2 folder>\n\n"
+                    "Data directory:\n  %s",
+                    setup_bin, datadir);
+            } else {
+                snprintf(msg, sizeof msg,
+                    "Enhanced Joyride for Mac needs your copy of Grand Theft Auto before first launch.\n\n"
+                    "Run Easy Setup in Quiver Launcher, or run from Terminal:\n"
+                    "  \"%s\" prepare --source <GTAINSTALLER.exe or Steam GTA folder>\n\n"
+                    "Data directory:\n  %s",
+                    setup_bin, datadir);
+            }
             show_box(SDL_MESSAGEBOX_INFORMATION, "Enhanced Joyride for Mac — Setup Required", msg);
             return is_headless() ? 66 : 0;
         }

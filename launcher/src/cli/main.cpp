@@ -1,8 +1,10 @@
 // enhanced-joyride-setup: headless installer, London assembler, and clean-room
 // engine preparation CLI for Enhanced Joyride for Mac / Quiver Launcher.
 //
-//   enhanced-joyride-setup prepare --source <GTAINSTALLER.exe|GTA1 dir>
+//   enhanced-joyride-setup prepare
+//       [--source <GTAINSTALLER.exe|GTA1 dir>]
 //       [--london1969 <cue|iso|dir>] [--london1961 <GTAL1961.EXE>]
+//       [--gta2 <GTA2INSTALLER.exe|GTA2 dir>]
 //       [--ambience <1997_cd_cue|zip|dir>] [--data-dir <path>] [--force]
 //   enhanced-joyride-setup list [--data-dir <path>]
 //   enhanced-joyride-setup install <game> <file or folder> [--data-dir <path>]
@@ -86,6 +88,15 @@ bool isGta1Dir(const fs::path &dir) {
     fs::path gtadata = findEntryCI(dir, "GTADATA");
     if (wino.empty() || gtadata.empty()) return false;
     return !findEntryCI(wino, "Grand Theft Auto.exe").empty();
+}
+
+bool isGta2Dir(const fs::path &dir) {
+    std::error_code ec;
+    if (!fs::is_directory(dir, ec)) return false;
+    return !findEntryCI(dir, "gta2.exe").empty() &&
+           !findEntryCI(dir, "d3ddll.dll").empty() &&
+           !findEntryCI(dir, "dmavideo.dll").empty() &&
+           !findEntryCI(dir, "data").empty();
 }
 
 bool isLondon69DiscDir(const fs::path &dir) {
@@ -270,22 +281,84 @@ fs::path findSiblingLondon61(const fs::path &sourcePath) {
     return {};
 }
 
+// Auto-detect whether --gta2 is GTA2INSTALLER.exe, gta2.exe inside a GTA 2 dir,
+// an unpacked GTA 2 install folder, or a parent folder holding one of those.
+bool resolveGta2Source(const fs::path &raw, fs::path &resolvedOut, std::string &errOut) {
+    std::error_code ec;
+    if (!fs::exists(raw, ec)) {
+        errOut = "GTA 2 source path does not exist: " + raw.string();
+        return false;
+    }
+    if (fs::is_regular_file(raw, ec)) {
+        std::string fname = lowerStr(raw.filename().string());
+        if (fname == "gta2.exe") {
+            if (isGta2Dir(raw.parent_path())) {
+                resolvedOut = raw.parent_path();
+                return true;
+            }
+            errOut = "Selected gta2.exe without adjacent d3ddll.dll, dmavideo.dll, and data/ folder.";
+            return false;
+        }
+        resolvedOut = raw;
+        return true;
+    }
+    if (!fs::is_directory(raw, ec)) {
+        errOut = "Unsupported GTA 2 source path type: " + raw.string();
+        return false;
+    }
+    if (isGta2Dir(raw)) {
+        resolvedOut = raw;
+        return true;
+    }
+    fs::path foundInstaller;
+    for (auto &e : fs::directory_iterator(raw, ec)) {
+        if (e.is_directory(ec)) {
+            if (isGta2Dir(e.path())) {
+                resolvedOut = e.path();
+                return true;
+            }
+            for (auto &sub : fs::directory_iterator(e.path(), ec)) {
+                if (sub.is_directory(ec) && isGta2Dir(sub.path())) {
+                    resolvedOut = sub.path();
+                    return true;
+                }
+                if (sub.is_regular_file(ec) && lowerStr(sub.path().filename().string()) == "gta2installer.exe") {
+                    foundInstaller = sub.path();
+                }
+            }
+        } else if (e.is_regular_file(ec) && lowerStr(e.path().filename().string()) == "gta2installer.exe") {
+            foundInstaller = e.path();
+        }
+    }
+    if (!foundInstaller.empty()) {
+        resolvedOut = foundInstaller;
+        return true;
+    }
+    errOut = "Could not find GTA2INSTALLER.exe or a GTA 2 folder (gta2.exe, d3ddll.dll, dmavideo.dll, data/) in: " + raw.string();
+    return false;
+}
+
 int cmdPrepare(int argc, char **argv, const fs::path &exeDir) {
-    std::string sourcePath, london69Path, london61Path, ambiencePath, dataDir;
+    std::string sourcePath, london69Path, london61Path, gta2Path, ambiencePath, dataDir;
     bool force = false;
 
     auto takeOpt = [&](int &idx, const char *flag, std::string &dest) -> bool {
         size_t flen = std::strlen(flag);
+        auto assignVal = [&](const char *v) {
+            std::string s = v ? v : "";
+            if (s.size() >= 8 && s.rfind("{input:", 0) == 0 && s.back() == '}') s.clear();
+            dest = std::move(s);
+        };
         if (std::strcmp(argv[idx], flag) == 0) {
             if (idx + 1 >= argc) {
                 std::fprintf(stderr, "error: %s requires a value\n", flag);
                 return false;
             }
-            dest = argv[++idx];
+            assignVal(argv[++idx]);
             return true;
         }
         if (std::strncmp(argv[idx], flag, flen) == 0 && argv[idx][flen] == '=') {
-            dest = argv[idx] + flen + 1;
+            assignVal(argv[idx] + flen + 1);
             return true;
         }
         return false;
@@ -296,9 +369,10 @@ int cmdPrepare(int argc, char **argv, const fs::path &exeDir) {
         if (std::strcmp(a, "-h") == 0 || std::strcmp(a, "--help") == 0) {
             std::printf(
                 "usage: enhanced-joyride-setup prepare \\\n"
-                "  --source <GTAINSTALLER.exe or unpacked GTA 1 dir> \\\n"
+                "  [--source <GTAINSTALLER.exe or unpacked GTA 1 dir>] \\\n"
                 "  [--london1969 <cue|iso|dir>] \\\n"
                 "  [--london1961 <GTAL1961.EXE>] \\\n"
+                "  [--gta2 <GTA2INSTALLER.exe or unpacked GTA 2 dir>] \\\n"
                 "  [--ambience <1997_cd_cue|zip|dir>] \\\n"
                 "  [--data-dir <path>] [--force]\n");
             return 0;
@@ -307,6 +381,7 @@ int cmdPrepare(int argc, char **argv, const fs::path &exeDir) {
         } else if (takeOpt(i, "--source", sourcePath) ||
                    takeOpt(i, "--london1969", london69Path) ||
                    takeOpt(i, "--london1961", london61Path) ||
+                   takeOpt(i, "--gta2", gta2Path) ||
                    takeOpt(i, "--ambience", ambiencePath) ||
                    takeOpt(i, "--data-dir", dataDir)) {
             continue;
@@ -324,91 +399,17 @@ int cmdPrepare(int argc, char **argv, const fs::path &exeDir) {
     auto log = [](const std::string &s) { std::printf("[prepare] %s\n", s.c_str()); std::fflush(stdout); };
     std::string err;
 
-    emitProgress(0.05, "Checking Grand Theft Auto game data...");
-    if (!sourcePath.empty()) {
-        fs::path resolved;
-        if (!resolveGta1Source(sourcePath, resolved, err)) {
-            emitWrongInput("game", err);
-            return 2;
-        }
-        log("Resolved GTA 1 source: " + resolved.string());
-        auto prog = [](double p) { emitProgress(0.05 + 0.30 * p, "Installing Grand Theft Auto files..."); };
-        if (!jl::install("gta1", resolved.string(), err, log, prog)) {
-            emitWrongInput("game", err);
-            return 2;
-        }
-    } else if (!jl::installed("gta1")) {
-        std::fprintf(stderr, "error: --source is required when Grand Theft Auto is not yet installed in %s\n", activeDataDir.c_str());
+    bool haveGta1 = !sourcePath.empty() || jl::installed("gta1");
+    bool haveGta2 = !gta2Path.empty() || jl::installed("gta2");
+    if (!haveGta1 && !haveGta2) {
+        std::fprintf(stderr,
+            "error: --source (GTA 1) or --gta2 (GTA 2) is required when no game is installed in %s\n",
+            activeDataDir.c_str());
         return 64;
     }
 
-    // Strict verification of WINO/Grand Theft Auto.exe
-    std::string gtaPlay = jl::playDir("gta1");
-    fs::path winoDir = findEntryCI(gtaPlay, "WINO");
-    fs::path gtaExe = winoDir.empty() ? fs::path() : findEntryCI(winoDir, "Grand Theft Auto.exe");
-    if (gtaExe.empty()) {
-        emitWrongInput("game", "Prepared GTA 1 install is missing WINO/Grand Theft Auto.exe.");
-        return 2;
-    }
-    std::string exeSha1;
-    if (!jl::verifyGta1Exe(gtaExe.string(), exeSha1, err)) {
-        emitWrongInput("game", err);
-        return 2;
-    }
-    if (exeSha1 == jl::kGtaExeSha1) {
-        log("Verified WINO/Grand Theft Auto.exe SHA-1: " + exeSha1 + " (2002 Rockstar Classics / Steam)");
-    } else {
-        log("Warning: WINO/Grand Theft Auto.exe SHA-1 (" + exeSha1 + ") differs from 2002 reference " + jl::kGtaExeSha1);
-    }
-
-    // Optional or sibling-discovered London 1969
-    bool l69Explicit = !london69Path.empty();
-    if (!l69Explicit && !sourcePath.empty() && !jl::installed("london1969")) {
-        fs::path sib = findSiblingLondon69(sourcePath);
-        if (!sib.empty()) {
-            log("Auto-discovered GTA: London 1969 source: " + sib.string());
-            london69Path = sib.string();
-        }
-    }
-    if (!london69Path.empty()) {
-        emitProgress(0.38, "Installing and assembling GTA: London 1969...");
-        auto prog = [](double p) { emitProgress(0.38 + 0.12 * p, "Installing GTA: London 1969..."); };
-        if (!jl::install("london1969", london69Path, err, log, prog)) {
-            if (l69Explicit) {
-                emitWrongInput("dlc1", err);
-                return 3;
-            }
-            log("Skipping auto-discovered London 1969 (" + err + ")");
-        }
-    }
-
-    // Optional or sibling-discovered London 1961
-    bool l61Explicit = !london61Path.empty();
-    if (!l61Explicit && !sourcePath.empty() && jl::installed("london1969") && !jl::installed("london1961")) {
-        fs::path sib = findSiblingLondon61(sourcePath);
-        if (!sib.empty()) {
-            log("Auto-discovered GTA: London 1961 installer: " + sib.string());
-            london61Path = sib.string();
-        }
-    }
-    if (!london61Path.empty()) {
-        if (!jl::installed("london1969")) {
-            emitWrongInput("dlc2", "GTA: London 1961 requires GTA: London 1969 to be installed first.");
-            return 4;
-        }
-        emitProgress(0.52, "Installing and assembling GTA: London 1961...");
-        auto prog = [](double p) { emitProgress(0.52 + 0.06 * p, "Installing GTA: London 1961..."); };
-        if (!jl::install("london1961", london61Path, err, log, prog)) {
-            if (l61Explicit) {
-                emitWrongInput("dlc2", err);
-                return 4;
-            }
-            log("Skipping auto-discovered London 1961 (" + err + ")");
-        }
-    }
-
 #ifndef _WIN32
-    // Locate clean-room runtime & Python (bundled inside .app or dev checkout)
+    // Locate clean-room runtime & Python once (bundled inside .app or dev checkout)
     fs::path runtimeDir;
     if (std::string envRt = jl::env("JOYRIDE_RUNTIME_DIR"); !envRt.empty() && fs::exists(fs::path(envRt) / "link.json", ec)) {
         runtimeDir = fs::canonical(envRt, ec);
@@ -437,106 +438,300 @@ int cmdPrepare(int argc, char **argv, const fs::path &exeDir) {
         }
     }
 
-    // Optional 1997 CD street ambience restoration
-    if (!ambiencePath.empty()) {
-        emitProgress(0.60, "Restoring 1997 GTA 1 street ambience audio...");
-        fs::path ambScript;
-        if (!runtimeDir.empty() && fs::is_regular_file(runtimeDir / "tools" / "restore-gta1-ambience.py", ec)) {
-            ambScript = runtimeDir / "tools" / "restore-gta1-ambience.py";
-        } else if (fs::is_regular_file(exeDir / ".." / "tools" / "restore-gta1-ambience.py", ec)) {
-            ambScript = fs::canonical(exeDir / ".." / "tools" / "restore-gta1-ambience.py", ec);
+    auto ensureCleanRoomTools = [&]() -> bool {
+        if (access("/usr/bin/clang", X_OK) != 0) {
+            std::fprintf(stderr, "error: /usr/bin/clang is not available. Install Apple Xcode Command Line Tools via:\n  xcode-select --install\n");
+            return false;
         }
-        if (pyExe.empty() || ambScript.empty()) {
-            emitWrongInput("ambience", "Python or restore-gta1-ambience.py not found to extract 1997 CD ambience.");
-            return 5;
+        if (pyExe.empty()) {
+            std::fprintf(stderr, "error: Python 3 interpreter not found for clean-room static lifting.\n");
+            return false;
         }
-        int rc = runProcess(pyExe, { "-B", ambScript.string(), "--data-dir", activeDataDir, ambiencePath }, pyEnv);
-        if (rc != 0) {
-            emitWrongInput("ambience", "Failed to extract 1997 CD ambience track (exit code " + std::to_string(rc) + ").");
-            return rc;
+        fs::path liftPy = runtimeDir / "tools" / "lift.py";
+        fs::path linkPy = runtimeDir / "tools" / "link_game.py";
+        if (!fs::is_regular_file(liftPy, ec) || !fs::is_regular_file(linkPy, ec)) {
+            std::fprintf(stderr, "error: missing lifter scripts in %s\n", runtimeDir.string().c_str());
+            return false;
         }
-    }
-
-    // Clean-Room Lift & Link step when runtime archive + link.json are bundled
-    if (!runtimeDir.empty()) {
-        fs::path binDir = fs::path(activeDataDir) / "bin";
-        fs::path engineOut = binDir / "enhanced-joyride-engine";
-        fs::path stampOut = binDir / "build-id.txt";
-        fs::path shaOut = binDir / "exe-sha1.txt";
-        fs::path fwStampOut = binDir / "frameworks-path.txt";
-        std::string bundleBuildId = readTrimmedFile(runtimeDir / "build-id.txt");
-        if (bundleBuildId.empty()) bundleBuildId = "dev";
-
-        bool upToDate = !force &&
-                        fs::is_regular_file(engineOut, ec) &&
-                        access(engineOut.c_str(), X_OK) == 0 &&
-                        readTrimmedFile(stampOut) == bundleBuildId &&
-                        readTrimmedFile(shaOut) == exeSha1;
-
-        if (upToDate) {
-            log("Clean-room engine already up to date at " + engineOut.string() + " (build-id " + bundleBuildId + ")");
-        } else {
-            if (access("/usr/bin/clang", X_OK) != 0) {
-                std::fprintf(stderr, "error: /usr/bin/clang is not available. Install Apple Xcode Command Line Tools via:\n  xcode-select --install\n");
-                return 6;
-            }
-            if (pyExe.empty()) {
-                std::fprintf(stderr, "error: Python 3 interpreter not found for clean-room static lifting.\n");
-                return 6;
-            }
-            fs::path liftPy = runtimeDir / "tools" / "lift.py";
-            fs::path linkPy = runtimeDir / "tools" / "link_game.py";
-            if (!fs::is_regular_file(liftPy, ec) || !fs::is_regular_file(linkPy, ec)) {
-                std::fprintf(stderr, "error: missing lifter scripts in %s\n", runtimeDir.string().c_str());
-                return 6;
-            }
-
-            fs::path cacheRoot = fs::path(activeDataDir) / "cache";
-            fs::path genOut = cacheRoot / "gen" / "wino";
-            fs::path recompDir = genOut / "recomp";
-            fs::path objDir = cacheRoot / "obj" / "wino";
-            fs::create_directories(binDir, ec);
-            fs::create_directories(cacheRoot, ec);
-
-            emitProgress(0.65, "Lifting Grand Theft Auto.exe to C (1-2 minutes)...");
-            log("Running static lifter with " + pyExe);
-            int rc = runProcess(pyExe, { "-B", liftPy.string(), gtaExe.string(), "--cc", "/usr/bin/clang", "--out", genOut.string() }, pyEnv);
-            if (rc != 0) {
-                std::fprintf(stderr, "error: static lifting failed with exit code %d\n", rc);
-                return rc;
-            }
-
-            emitProgress(0.85, "Compiling and linking local Enhanced Joyride engine...");
-            rc = runProcess(pyExe, {
-                "-B", linkPy.string(), runtimeDir.string(),
-                "--game", "gta1",
-                "--cc", "/usr/bin/clang",
-                "--gen", recompDir.string(),
-                "--objdir", objDir.string(),
-                "-o", engineOut.string()
-            }, pyEnv);
-            if (rc != 0) {
-                std::fprintf(stderr, "error: compiling/linking engine failed with exit code %d\n", rc);
-                return rc;
-            }
-
-            emitProgress(0.95, "Ad-hoc signing local engine binary...");
-            rc = runProcess("/usr/bin/codesign", { "--force", "--sign", "-", engineOut.string() });
-            if (rc != 0) {
-                std::fprintf(stderr, "error: codesign failed for %s (exit code %d)\n", engineOut.string().c_str(), rc);
-                return rc;
-            }
-
-            writeTextFile(stampOut, bundleBuildId + "\n");
-            writeTextFile(shaOut, exeSha1 + "\n");
-            fs::path fwDir = fs::weakly_canonical(runtimeDir / ".." / ".." / "Frameworks", ec);
-            if (!fwDir.empty()) writeTextFile(fwStampOut, fwDir.string() + "\n");
-            log("Local clean-room engine ready: " + engineOut.string());
-        }
-    }
+        return true;
+    };
 #endif
 
-    writeTextFile(fs::path(activeDataDir) / "games" / "gta1" / "ready.stamp", exeSha1 + "\n");
+    // ---- GTA 1 + London 1969 / 1961 + 1997 CD Ambience ----------------------
+    if (haveGta1) {
+        emitProgress(0.05, "Checking Grand Theft Auto game data...");
+        if (!sourcePath.empty()) {
+            fs::path resolved;
+            if (!resolveGta1Source(sourcePath, resolved, err)) {
+                emitWrongInput("game", err);
+                return 2;
+            }
+            log("Resolved GTA 1 source: " + resolved.string());
+            auto prog = [](double p) { emitProgress(0.05 + 0.22 * p, "Installing Grand Theft Auto files..."); };
+            if (!jl::install("gta1", resolved.string(), err, log, prog)) {
+                emitWrongInput("game", err);
+                return 2;
+            }
+        }
+
+        // Strict verification of WINO/Grand Theft Auto.exe
+        std::string gtaPlay = jl::playDir("gta1");
+        fs::path winoDir = findEntryCI(gtaPlay, "WINO");
+        fs::path gtaExe = winoDir.empty() ? fs::path() : findEntryCI(winoDir, "Grand Theft Auto.exe");
+        if (gtaExe.empty()) {
+            emitWrongInput("game", "Prepared GTA 1 install is missing WINO/Grand Theft Auto.exe.");
+            return 2;
+        }
+        std::string exeSha1;
+        if (!jl::verifyGta1Exe(gtaExe.string(), exeSha1, err)) {
+            emitWrongInput("game", err);
+            return 2;
+        }
+        if (exeSha1 == jl::kGtaExeSha1) {
+            log("Verified WINO/Grand Theft Auto.exe SHA-1: " + exeSha1 + " (2002 Rockstar Classics / Steam)");
+        } else {
+            log("Warning: WINO/Grand Theft Auto.exe SHA-1 (" + exeSha1 + ") differs from 2002 reference " + jl::kGtaExeSha1);
+        }
+
+        // Optional or sibling-discovered London 1969
+        bool l69Explicit = !london69Path.empty();
+        if (!l69Explicit && !sourcePath.empty() && !jl::installed("london1969")) {
+            fs::path sib = findSiblingLondon69(sourcePath);
+            if (!sib.empty()) {
+                log("Auto-discovered GTA: London 1969 source: " + sib.string());
+                london69Path = sib.string();
+            }
+        }
+        if (!london69Path.empty()) {
+            emitProgress(0.30, "Installing and assembling GTA: London 1969...");
+            auto prog = [](double p) { emitProgress(0.30 + 0.08 * p, "Installing GTA: London 1969..."); };
+            if (!jl::install("london1969", london69Path, err, log, prog)) {
+                if (l69Explicit) {
+                    emitWrongInput("dlc1", err);
+                    return 3;
+                }
+                log("Skipping auto-discovered London 1969 (" + err + ")");
+            }
+        }
+
+        // Optional or sibling-discovered London 1961
+        bool l61Explicit = !london61Path.empty();
+        if (!l61Explicit && !sourcePath.empty() && jl::installed("london1969") && !jl::installed("london1961")) {
+            fs::path sib = findSiblingLondon61(sourcePath);
+            if (!sib.empty()) {
+                log("Auto-discovered GTA: London 1961 installer: " + sib.string());
+                london61Path = sib.string();
+            }
+        }
+        if (!london61Path.empty()) {
+            if (!jl::installed("london1969")) {
+                emitWrongInput("dlc2", "GTA: London 1961 requires GTA: London 1969 to be installed first.");
+                return 4;
+            }
+            emitProgress(0.40, "Installing and assembling GTA: London 1961...");
+            auto prog = [](double p) { emitProgress(0.40 + 0.05 * p, "Installing GTA: London 1961..."); };
+            if (!jl::install("london1961", london61Path, err, log, prog)) {
+                if (l61Explicit) {
+                    emitWrongInput("dlc2", err);
+                    return 4;
+                }
+                log("Skipping auto-discovered London 1961 (" + err + ")");
+            }
+        }
+
+#ifndef _WIN32
+        // Optional 1997 CD street ambience restoration
+        if (!ambiencePath.empty()) {
+            emitProgress(0.47, "Restoring 1997 GTA 1 street ambience audio...");
+            fs::path ambScript;
+            if (!runtimeDir.empty() && fs::is_regular_file(runtimeDir / "tools" / "restore-gta1-ambience.py", ec)) {
+                ambScript = runtimeDir / "tools" / "restore-gta1-ambience.py";
+            } else if (fs::is_regular_file(exeDir / ".." / "tools" / "restore-gta1-ambience.py", ec)) {
+                ambScript = fs::canonical(exeDir / ".." / "tools" / "restore-gta1-ambience.py", ec);
+            }
+            if (pyExe.empty() || ambScript.empty()) {
+                emitWrongInput("ambience", "Python or restore-gta1-ambience.py not found to extract 1997 CD ambience.");
+                return 5;
+            }
+            int rc = runProcess(pyExe, { "-B", ambScript.string(), "--data-dir", activeDataDir, ambiencePath }, pyEnv);
+            if (rc != 0) {
+                emitWrongInput("ambience", "Failed to extract 1997 CD ambience track (exit code " + std::to_string(rc) + ").");
+                return rc;
+            }
+        }
+
+        // Clean-Room Lift & Link for GTA 1 / London
+        if (!runtimeDir.empty()) {
+            fs::path binDir = fs::path(activeDataDir) / "bin";
+            fs::path engineOut = binDir / "enhanced-joyride-engine";
+            fs::path stampOut = binDir / "build-id.txt";
+            fs::path shaOut = binDir / "exe-sha1.txt";
+            fs::path fwStampOut = binDir / "frameworks-path.txt";
+            std::string bundleBuildId = readTrimmedFile(runtimeDir / "build-id.txt");
+            if (bundleBuildId.empty()) bundleBuildId = "dev";
+
+            bool upToDate = !force &&
+                            fs::is_regular_file(engineOut, ec) &&
+                            access(engineOut.c_str(), X_OK) == 0 &&
+                            readTrimmedFile(stampOut) == bundleBuildId &&
+                            readTrimmedFile(shaOut) == exeSha1;
+
+            if (upToDate) {
+                log("Clean-room GTA 1 engine already up to date at " + engineOut.string() + " (build-id " + bundleBuildId + ")");
+            } else {
+                if (!ensureCleanRoomTools()) return 6;
+                fs::path liftPy = runtimeDir / "tools" / "lift.py";
+                fs::path linkPy = runtimeDir / "tools" / "link_game.py";
+
+                fs::path cacheRoot = fs::path(activeDataDir) / "cache";
+                fs::path genOut = cacheRoot / "gen" / "wino";
+                fs::path recompDir = genOut / "recomp";
+                fs::path objDir = cacheRoot / "obj" / "wino";
+                fs::create_directories(binDir, ec);
+                fs::create_directories(cacheRoot, ec);
+
+                emitProgress(0.52, "Lifting Grand Theft Auto.exe to C (1-2 minutes)...");
+                log("Running static lifter for GTA 1 with " + pyExe);
+                int rc = runProcess(pyExe, { "-B", liftPy.string(), gtaExe.string(), "--cc", "/usr/bin/clang", "--out", genOut.string() }, pyEnv);
+                if (rc != 0) {
+                    std::fprintf(stderr, "error: GTA 1 static lifting failed with exit code %d\n", rc);
+                    return rc;
+                }
+
+                emitProgress(0.64, "Compiling and linking local GTA 1 / London engine...");
+                rc = runProcess(pyExe, {
+                    "-B", linkPy.string(), runtimeDir.string(),
+                    "--game", "gta1",
+                    "--cc", "/usr/bin/clang",
+                    "--gen", recompDir.string(),
+                    "--objdir", objDir.string(),
+                    "-o", engineOut.string()
+                }, pyEnv);
+                if (rc != 0) {
+                    std::fprintf(stderr, "error: compiling/linking GTA 1 engine failed with exit code %d\n", rc);
+                    return rc;
+                }
+
+                emitProgress(0.70, "Ad-hoc signing local GTA 1 engine binary...");
+                rc = runProcess("/usr/bin/codesign", { "--force", "--sign", "-", engineOut.string() });
+                if (rc != 0) {
+                    std::fprintf(stderr, "error: codesign failed for %s (exit code %d)\n", engineOut.string().c_str(), rc);
+                    return rc;
+                }
+
+                writeTextFile(stampOut, bundleBuildId + "\n");
+                writeTextFile(shaOut, exeSha1 + "\n");
+                fs::path fwDir = fs::weakly_canonical(runtimeDir / ".." / ".." / "Frameworks", ec);
+                if (!fwDir.empty()) writeTextFile(fwStampOut, fwDir.string() + "\n");
+                log("Local clean-room GTA 1 engine ready: " + engineOut.string());
+            }
+        }
+#endif
+
+        writeTextFile(fs::path(activeDataDir) / "games" / "gta1" / "ready.stamp", exeSha1 + "\n");
+    }
+
+    // ---- Grand Theft Auto 2 -------------------------------------------------
+    if (haveGta2) {
+        emitProgress(0.72, "Checking Grand Theft Auto 2 game data...");
+        if (!gta2Path.empty()) {
+            fs::path resolved;
+            if (!resolveGta2Source(gta2Path, resolved, err)) {
+                emitWrongInput("gta2", err);
+                return 7;
+            }
+            log("Resolved GTA 2 source: " + resolved.string());
+            auto prog = [](double p) { emitProgress(0.72 + 0.08 * p, "Installing Grand Theft Auto 2 files..."); };
+            if (!jl::install("gta2", resolved.string(), err, log, prog)) {
+                emitWrongInput("gta2", err);
+                return 7;
+            }
+        }
+
+        std::string gta2Play = jl::playDir("gta2");
+        fs::path gta2Exe = gta2Play.empty() ? fs::path() : findEntryCI(gta2Play, "gta2.exe");
+        if (gta2Exe.empty()) {
+            emitWrongInput("gta2", "Prepared GTA 2 install is missing gta2.exe.");
+            return 7;
+        }
+        std::string gta2Sha1 = jl::sha1File(gta2Exe.string());
+        if (gta2Sha1 == jl::kGta2ExeSha1) {
+            log("Verified gta2.exe SHA-1: " + gta2Sha1 + " (2004 Rockstar Classics / Steam)");
+        } else {
+            log("Warning: gta2.exe SHA-1 (" + gta2Sha1 + ") differs from 2004 reference " + jl::kGta2ExeSha1);
+        }
+
+#ifndef _WIN32
+        if (!runtimeDir.empty()) {
+            fs::path binDir = fs::path(activeDataDir) / "bin";
+            fs::path engineOut = binDir / "enhanced-joyride-gta2";
+            fs::path stampOut = binDir / "gta2-build-id.txt";
+            fs::path shaOut = binDir / "gta2-exe-sha1.txt";
+            fs::path fwStampOut = binDir / "gta2-frameworks-path.txt";
+            std::string bundleBuildId = readTrimmedFile(runtimeDir / "build-id.txt");
+            if (bundleBuildId.empty()) bundleBuildId = "dev";
+
+            bool upToDate = !force &&
+                            fs::is_regular_file(engineOut, ec) &&
+                            access(engineOut.c_str(), X_OK) == 0 &&
+                            readTrimmedFile(stampOut) == bundleBuildId &&
+                            readTrimmedFile(shaOut) == gta2Sha1;
+
+            if (upToDate) {
+                log("Clean-room GTA 2 engine already up to date at " + engineOut.string() + " (build-id " + bundleBuildId + ")");
+            } else {
+                if (!ensureCleanRoomTools()) return 6;
+                fs::path liftPy = runtimeDir / "tools" / "lift.py";
+                fs::path linkPy = runtimeDir / "tools" / "link_game.py";
+
+                fs::path cacheRoot = fs::path(activeDataDir) / "cache";
+                fs::path genOut = cacheRoot / "gen" / "gta2";
+                fs::path recompDir = genOut / "recomp";
+                fs::path objDir = cacheRoot / "obj" / "gta2";
+                fs::create_directories(binDir, ec);
+                fs::create_directories(cacheRoot, ec);
+
+                emitProgress(0.82, "Lifting gta2.exe, Dmavideo.dll, and d3ddll.dll to C (1-2 minutes)...");
+                log("Running static lifter for GTA 2 with " + pyExe);
+                int rc = runProcess(pyExe, { "-B", liftPy.string(), gta2Exe.string(), "--cc", "/usr/bin/clang", "--out", genOut.string() }, pyEnv);
+                if (rc != 0) {
+                    std::fprintf(stderr, "error: GTA 2 static lifting failed with exit code %d\n", rc);
+                    return rc;
+                }
+
+                emitProgress(0.92, "Compiling and linking local GTA 2 engine...");
+                rc = runProcess(pyExe, {
+                    "-B", linkPy.string(), runtimeDir.string(),
+                    "--game", "gta2",
+                    "--cc", "/usr/bin/clang",
+                    "--gen", recompDir.string(),
+                    "--objdir", objDir.string(),
+                    "-o", engineOut.string()
+                }, pyEnv);
+                if (rc != 0) {
+                    std::fprintf(stderr, "error: compiling/linking GTA 2 engine failed with exit code %d\n", rc);
+                    return rc;
+                }
+
+                emitProgress(0.97, "Ad-hoc signing local GTA 2 engine binary...");
+                rc = runProcess("/usr/bin/codesign", { "--force", "--sign", "-", engineOut.string() });
+                if (rc != 0) {
+                    std::fprintf(stderr, "error: codesign failed for %s (exit code %d)\n", engineOut.string().c_str(), rc);
+                    return rc;
+                }
+
+                writeTextFile(stampOut, bundleBuildId + "\n");
+                writeTextFile(shaOut, gta2Sha1 + "\n");
+                fs::path fwDir = fs::weakly_canonical(runtimeDir / ".." / ".." / "Frameworks", ec);
+                if (!fwDir.empty()) writeTextFile(fwStampOut, fwDir.string() + "\n");
+                log("Local clean-room GTA 2 engine ready: " + engineOut.string());
+            }
+        }
+#endif
+
+        writeTextFile(fs::path(activeDataDir) / "games" / "gta2" / "ready.stamp", gta2Sha1 + "\n");
+    }
+
     emitProgress(1.0, "Enhanced Joyride for Mac is ready to play.");
     return 0;
 }
@@ -601,7 +796,7 @@ int main(int argc, char **argv) {
     }
     std::fprintf(stderr,
         "usage:\n"
-        "  enhanced-joyride-setup prepare --source <GTAINSTALLER.exe|dir> [--london1969 <src>] [--london1961 <exe>] [--ambience <src>] [--data-dir <path>]\n"
+        "  enhanced-joyride-setup prepare [--source <GTAINSTALLER.exe|dir>] [--london1969 <src>] [--london1961 <exe>] [--gta2 <GTA2INSTALLER.exe|dir>] [--ambience <src>] [--data-dir <path>]\n"
         "  enhanced-joyride-setup list | install <game> <source> | assemble <london1969|london1961> | cab <data1.cab> <dest>\n");
     return 64;
 }

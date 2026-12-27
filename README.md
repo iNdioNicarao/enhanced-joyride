@@ -73,20 +73,22 @@ The standalone clean-room macOS archive (`enhanced-joyride-macos-arm64-v*.zip`) 
    "Enhanced Joyride.app/Contents/MacOS/enhanced-joyride-setup" prepare \
      --source "/path/to/GTAINSTALLER.exe_or_Steam_GTA_folder"
    ```
-   Optional expansion and ambience flags can be passed in the same command:
+   Optional expansion, GTA 2, and ambience flags can be passed in the same command:
    ```bash
    "Enhanced Joyride.app/Contents/MacOS/enhanced-joyride-setup" prepare \
      --source "/path/to/GTAINSTALLER.exe" \
      --london1969 "/path/to/London1969.cue" \
      --london1961 "/path/to/GTAL1961.EXE" \
+     --gta2 "/path/to/GTA2INSTALLER.exe" \
      --ambience "/path/to/GTA1_1997_CD.zip"
    ```
-   This unpacks your game files into `~/Library/Application Support/EnhancedJoyride/`, verifies `WINO/Grand Theft Auto.exe`, lifts and links your local engine binary into `~/Library/Application Support/EnhancedJoyride/bin/enhanced-joyride-engine`, and ad-hoc signs it.
-3. **Launch:** Double-click **`Enhanced Joyride.app`** (launches GTA 1 directly) or launch specific profiles from Terminal / a launcher:
+   This unpacks your game files into `~/Library/Application Support/EnhancedJoyride/`, verifies `WINO/Grand Theft Auto.exe` (and/or `gta2.exe`), lifts and links your local engine binaries (`enhanced-joyride-engine` for GTA 1 / London and `enhanced-joyride-gta2` for GTA 2) into `~/Library/Application Support/EnhancedJoyride/bin/`, and ad-hoc signs them.
+3. **Launch:** Double-click **`Enhanced Joyride.app`** (launches GTA 1 directly) or launch specific profiles from Terminal / Quiver Launcher:
    ```bash
    open -W "Enhanced Joyride.app"
    "Enhanced Joyride.app/Contents/MacOS/enhanced-joyride" --game london1969
    "Enhanced Joyride.app/Contents/MacOS/enhanced-joyride" --game london1961 --fullscreen
+   "Enhanced Joyride.app/Contents/MacOS/enhanced-joyride" --game gta2
    ```
 
 ---

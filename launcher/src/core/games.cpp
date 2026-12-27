@@ -245,10 +245,12 @@ std::string playDir(const std::string &id) {
         return "";
     }
     if (id == "london1969" || id == "london1961") return isGtaInstall(d / "play") ? (d / "play").string() : "";
-    if (id == "gta2") {                                  // used where it is (Steam's, or another folder)
+    if (id == "gta2") {                                  // external folder (Steam/user) or unpacked games/gta2/install
         std::string loc = readFile(d / "location");
         while (!loc.empty() && (loc.back() == '\n' || loc.back() == '\r')) loc.pop_back();
-        return !loc.empty() && isGta2Install(loc) ? loc : "";
+        if (!loc.empty() && isGta2Install(loc)) return loc;
+        if (isGta2Install(d / "install")) return (d / "install").string();
+        return "";
     }
     return "";
 }
@@ -623,6 +625,168 @@ static bool installLondon61(const fs::path &src, std::string &err, const Log &lo
     return true;
 }
 
+static bool installGta2(const fs::path &rawSrc, std::string &err, const Log &log, const Progress &progress) {
+    fs::path src = rawSrc;
+    fs::path d = gameDir("gta2");
+    std::error_code ec;
+    fs::create_directories(d, ec);
+    if (!fs::is_directory(src) && lower(src.filename().string()) == "gta2.exe")
+        src = src.parent_path();
+
+    if (fs::is_directory(src)) {
+        if (!isGta2Install(src)) {
+            err = src.string() + " is not a GTA2 folder (gta2.exe, d3ddll.dll, dmavideo.dll and data/)";
+            return false;
+        }
+        fs::path inst = d / "install";
+        bool isSelfInstall = fs::exists(inst, ec) && fs::equivalent(src, inst, ec);
+        if (isSelfInstall) {
+            fs::remove(d / "location", ec);
+            log("Using existing GTA 2 install at " + inst.string());
+        } else {
+            writeFile(d / "location", fs::absolute(src).string() + "\n");
+            log("Using the install at " + src.string());
+        }
+    } else {                                             // GTA2INSTALLER.exe (InstallShield) or archive
+        fs::path tmp = d / "unpack";
+        fs::remove_all(tmp, ec);
+        log("Unpacking " + src.filename().string());
+        if (!extractArchive(src.string(), tmp.string(), err, [&](uint64_t a, uint64_t b) { if (b) progress(0.2 * a / b); })) return false;
+
+        fs::path inst = d / "install";
+        fs::remove_all(inst, ec);
+
+        // Check whether the archive directly unpacked a valid GTA 2 install folder
+        fs::path directFound;
+        if (isGta2Install(tmp)) directFound = tmp;
+        else {
+            for (auto &e : fs::recursive_directory_iterator(tmp, ec)) {
+                if (e.is_directory() && isGta2Install(e.path())) { directFound = e.path(); break; }
+            }
+        }
+
+        if (!directFound.empty()) {
+            fs::rename(directFound, inst, ec);
+            if (ec) { ec.clear(); if (!copyTree(directFound, inst, err)) { fs::remove_all(tmp, ec); return false; } }
+            progress(0.95);
+        } else {
+            fs::path cab;
+            for (auto &e : fs::recursive_directory_iterator(tmp, ec))
+                if (lower(e.path().filename().string()) == "data1.cab") cab = e.path();
+            if (cab.empty()) {
+                fs::remove_all(tmp, ec);
+                err = src.string() + " holds neither a GTA2 install nor an InstallShield cabinet (data1.cab)";
+                return false;
+            }
+            Is5Cab c;
+            if (c.open(cab.string())) {
+                log("Installing " + std::to_string(c.files().size()) + " GTA 2 files");
+                if (!c.extractAll(inst.string(), [&](uint64_t a, uint64_t b) { if (b) progress(0.2 + 0.75 * a / b); })) {
+                    fs::remove_all(tmp, ec);
+                    err = c.error();
+                    return false;
+                }
+            } else {
+                fs::path utmp = d / "unshield";
+                fs::remove_all(utmp, ec);
+                fs::create_directories(utmp, ec);
+                std::string bin;
+                {
+                    std::string pathEnv = env("PATH");
+#ifdef _WIN32
+                    const char sep = ';';
+                    const char *exeName = "unshield.exe";
+#else
+                    const char sep = ':';
+                    const char *exeName = "unshield";
+#endif
+                    std::stringstream pss(pathEnv);
+                    std::string dir;
+                    while (std::getline(pss, dir, sep)) {
+                        if (dir.empty()) continue;
+                        fs::path cand = fs::path(dir) / exeName;
+                        if (fs::is_regular_file(cand, ec)) { bin = cand.string(); break; }
+                    }
+#ifndef _WIN32
+                    if (bin.empty()) {
+                        for (const char *fb : { "/opt/homebrew/bin/unshield", "/usr/local/bin/unshield" }) {
+                            if (fs::is_regular_file(fb, ec)) { bin = fb; break; }
+                        }
+                    }
+#endif
+                    if (bin.empty()) bin = exeName;
+                }
+                std::string cmd = "\"" + bin + "\" -d \"" + utmp.string() + "\" x \"" + cab.string() + "\" >/dev/null 2>&1";
+                log("Trying unshield for InstallShield 6/7 cabinet");
+                if (std::system(cmd.c_str()) != 0) {
+                    fs::remove_all(utmp, ec);
+                    fs::remove_all(tmp, ec);
+                    err = c.error();
+                    return false;
+                }
+                fs::path found;
+                for (auto &e : fs::recursive_directory_iterator(utmp, ec))
+                    if (e.is_directory() && isGta2Install(e.path())) { found = e.path(); break; }
+                if (found.empty()) {
+                    fs::remove_all(utmp, ec);
+                    fs::remove_all(tmp, ec);
+                    err = "unshield did not find gta2.exe, d3ddll.dll, dmavideo.dll, and data/";
+                    return false;
+                }
+                fs::rename(found, inst, ec);
+                if (ec) { ec.clear(); if (!copyTree(found, inst, err)) { fs::remove_all(utmp, ec); fs::remove_all(tmp, ec); return false; } }
+                fs::remove_all(utmp, ec);
+                progress(0.95);
+            }
+            // If Is5Cab extracted under a subdirectory (e.g. install/GTA2/), hoist it to install/
+            if (!isGta2Install(inst)) {
+                fs::path nested;
+                for (auto &e : fs::recursive_directory_iterator(inst, ec)) {
+                    if (e.is_directory() && isGta2Install(e.path())) { nested = e.path(); break; }
+                }
+                if (!nested.empty()) {
+                    fs::path promoted = d / "install-promoted";
+                    fs::remove_all(promoted, ec);
+                    fs::rename(nested, promoted, ec);
+                    if (ec) { ec.clear(); copyTree(nested, promoted, err); }
+                    fs::remove_all(inst, ec);
+                    fs::rename(promoted, inst, ec);
+                }
+            }
+        }
+        fs::path dataSub = find(inst, "data");
+        if (!dataSub.empty() && dataSub.filename() != "data")
+            fs::rename(dataSub, inst / "data", ec);
+        fs::remove_all(tmp, ec);
+        fs::remove(d / "location", ec);
+        if (!isGta2Install(inst)) {
+            err = "the installer did not produce gta2.exe, d3ddll.dll, dmavideo.dll, and data/";
+            return false;
+        }
+    }
+
+    std::string exe = gameExe("gta2");
+    if (exe.empty()) { err = "GTA 2 install is missing gta2.exe"; return false; }
+    {
+        std::ifstream f(exe, std::ios::binary);
+        uint8_t hdr[4096];
+        f.read(reinterpret_cast<char *>(hdr), (std::streamsize)sizeof hdr);
+        size_t got = (size_t)f.gcount();
+        uint32_t peOff = (got >= 0x40) ? ((uint32_t)hdr[0x3C] | ((uint32_t)hdr[0x3D] << 8) |
+                                          ((uint32_t)hdr[0x3E] << 16) | ((uint32_t)hdr[0x3F] << 24)) : 0;
+        if (got < 0x40 || hdr[0] != 'M' || hdr[1] != 'Z' || peOff + 4 > got ||
+            hdr[peOff] != 'P' || hdr[peOff + 1] != 'E' || hdr[peOff + 2] != 0 || hdr[peOff + 3] != 0) {
+            err = "Invalid gta2.exe (not a Win32 PE binary): " + exe;
+            return false;
+        }
+    }
+    std::string sum = sha1File(exe);
+    if (sum == kGta2ExeSha1) log("Verified gta2.exe SHA-1: " + sum + " (2004 Rockstar Classics / Steam)");
+    else log("Warning: gta2.exe is not the release joyride is made from (SHA-1 " + sum + ")");
+    progress(1);
+    return true;
+}
+
 bool install(const std::string &id, const std::string &source, std::string &err, const Log &log, const Progress &progress) {
     fs::path src(source);
     if (!fs::exists(src)) { err = source + " does not exist"; return false; }
@@ -633,22 +797,7 @@ bool install(const std::string &id, const std::string &source, std::string &err,
             if (fs::exists(fs::path(gameDir(l)) / "setup") && !assembleLondon(l, err, log)) return false;
         return true;
     }
-    if (id == "gta2") {                                  // an install folder: used where it is
-        if (!fs::is_directory(src) && lower(src.filename().string()) == "gta2.exe") src = src.parent_path();   // its program chosen
-        if (!fs::is_directory(src) || !isGta2Install(src)) {
-            err = source + " is not a GTA2 folder (gta2.exe, d3ddll.dll, dmavideo.dll and data/)";
-            return false;
-        }
-        fs::path d = gameDir("gta2");
-        std::error_code ec;
-        fs::create_directories(d, ec);
-        writeFile(d / "location", fs::absolute(src).string() + "\n");
-        log("Using the install at " + src.string());
-        std::string sum = sha1File(gameExe("gta2"));
-        if (sum != kGta2ExeSha1) log("Warning: gta2.exe is not the release joyride is made from (SHA-1 " + sum + ")");
-        progress(1);
-        return true;
-    }
+    if (id == "gta2") return installGta2(src, err, log, progress);
     if (id == "london1969") return installLondon69(src, err, log, progress) && assembleLondon(id, err, log);
     if (id == "london1961") return installLondon61(src, err, log, progress) && assembleLondon(id, err, log);
     err = "not installable yet";

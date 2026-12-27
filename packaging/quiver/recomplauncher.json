@@ -73,6 +73,34 @@
       ]
     },
     {
+      "id": "gta2",
+      "role": "game",
+      "optional": true,
+      "label": "Grand Theft Auto 2 (2004 GTA2INSTALLER.exe or Steam folder)",
+      "help": "Optional standalone game. Select Rockstar Classics freeware GTA2INSTALLER.exe (SHA-1: 8c10c0d20f15912a9450b6fbe028f31928b29893) or an unpacked Steam Grand Theft Auto 2 folder containing gta2.exe (SHA-1: 646e1d479fa2aea12b3ff448fa23f6362f9e012f), d3ddll.dll, dmavideo.dll, and data/.",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "exe"
+          ]
+        },
+        {
+          "type": "folder"
+        }
+      ],
+      "check": {
+        "file": "gta2.exe"
+      },
+      "dumps": [
+        {
+          "name": "Rockstar Classics Freeware Installer (GTA2INSTALLER.exe, SHA-1 8c10c0d20f15912a9450b6fbe028f31928b29893)",
+          "size": 362331961,
+          "crc32": "fa085ab6"
+        }
+      ]
+    },
+    {
       "id": "ambience",
       "role": "other",
       "optional": true,
@@ -93,9 +121,10 @@
     }
   ],
   "prepare": {
-    "label": "Unpacking game data and building local Enhanced Joyride engine",
+    "label": "Unpacking game data and building local Enhanced Joyride engines",
+    "keeps_copy": true,
     "program": [
-      "Enhanced Joyride.app/Contents/MacOS/enhanced-joyride-setup"
+      "Enhanced Joyride.app"
     ],
     "args": [
       "prepare",
@@ -103,10 +132,8 @@
       "--source={input:game}",
       "--london1969={input:dlc1}",
       "--london1961={input:dlc2}",
+      "--gta2={input:gta2}",
       "--ambience={input:ambience}"
-    ],
-    "done": [
-      "{data}/games/gta1/ready.stamp"
     ],
     "env": {
       "JOYRIDE_DATA_DIR": "{data}",
@@ -115,10 +142,12 @@
   },
   "start": {
     "program": [
+      "Enhanced Joyride.app",
       "Enhanced Joyride.app/Contents/MacOS/enhanced-joyride"
     ],
     "args": [
-      "--data-dir={data}"
+      "--data-dir={data}",
+      "--recomplauncher"
     ],
     "env": {
       "JOYRIDE_DATA_DIR": "{data}",
@@ -169,6 +198,19 @@
       "saves": [
         "{data}/saves-london1961",
         "{data}/overlay-london1961"
+      ]
+    },
+    {
+      "id": "gta2",
+      "name": "Grand Theft Auto 2",
+      "args": [
+        "--game=gta2"
+      ],
+      "inputs": [
+        "gta2"
+      ],
+      "saves": [
+        "{data}/overlay-gta2/player"
       ]
     }
   ],
@@ -500,6 +542,7 @@
     "{data}/overlay",
     "{data}/overlay-london1969",
     "{data}/overlay-london1961",
+    "{data}/overlay-gta2/player",
     "{data}/enhanced-joyride.cfg"
   ],
   "folders": {

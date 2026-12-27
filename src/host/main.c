@@ -124,6 +124,7 @@ static void print_usage(const char *argv0) {
         "  --config <path>                           Override enhanced-joyride.cfg path\n"
         "  --fullscreen | --windowed                 Override fullscreen mode for this run\n"
         "  --no-intro                                Skip intro movie\n"
+        "  --recomplauncher                          Mark session as launched by Quiver/RecompLauncher\n"
         "  --strict                                  Strict guest boot checks\n"
         "  -h, --help                                Show this help\n",
         argv0);
@@ -531,6 +532,8 @@ int main(int argc, char **argv) {
             setenv("JOYRIDE_FULLSCREEN", "0", 1);
         } else if (!strcmp(arg, "--no-intro")) {
             setenv("JOYRIDE_NO_INTRO", "1", 1);
+        } else if (!strcmp(arg, "--recomplauncher")) {
+            setenv("RECOMPLAUNCHER", "1", 1);
         } else if ((!strcmp(arg, "--game") && i + 1 < argc) || !strncmp(arg, "--game=", 7)) {
             const char *g = !strcmp(arg, "--game") ? argv[++i] : arg + 7;
             if (!strcmp(g, "gta1")) {

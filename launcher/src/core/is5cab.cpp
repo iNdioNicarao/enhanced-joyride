@@ -33,6 +33,9 @@ static uint32_t u32(const std::vector<uint8_t> &d, size_t o) {
     if (o + 4 > d.size()) return 0;
     return d[o] | d[o + 1] << 8 | d[o + 2] << 16 | (uint32_t)d[o + 3] << 24;
 }
+static uint64_t u64(const std::vector<uint8_t> &d, size_t o) {
+    return (uint64_t)u32(d, o) | ((uint64_t)u32(d, o + 4) << 32);
+}
 static uint16_t u16(const std::vector<uint8_t> &d, size_t o) {
     if (o + 2 > d.size()) return 0;
     return (uint16_t)(d[o] | d[o + 1] << 8);
@@ -47,13 +50,15 @@ static std::string lower(std::string s) {
     return s;
 }
 
-// dataN.cab beside data1.cab, whatever its case
-static std::string sibling(const fs::path &first, int n) {
-    std::string want = "data" + std::to_string(n) + ".cab";
+// dataN.cab or data1.hdr beside data1.cab, whatever its case
+static std::string siblingNamed(const fs::path &first, const std::string &wantLower) {
     std::error_code ec;
     for (auto &e : fs::directory_iterator(first.parent_path().empty() ? "." : first.parent_path(), ec))
-        if (lower(e.path().filename().string()) == want) return e.path().string();
+        if (lower(e.path().filename().string()) == wantLower) return e.path().string();
     return "";
+}
+static std::string sibling(const fs::path &first, int n) {
+    return siblingNamed(first, "data" + std::to_string(n) + ".cab");
 }
 
 bool Is5Cab::open(const std::string &path) {
@@ -64,6 +69,73 @@ bool Is5Cab::open(const std::string &path) {
     in.read((char *)head.data(), (std::streamsize)head.size());
     if (u32(head, 0) != 0x28635349) { err_ = path + " is not an InstallShield cabinet"; return false; }
     uint32_t cd = u32(head, 12), cdsize = u32(head, 16);
+
+    // InstallShield 6/7/8: cabinet descriptor lives in sibling data1.hdr
+    if (cdsize == 0) {
+        std::string hdrPath = siblingNamed(path, "data1.hdr");
+        if (hdrPath.empty()) { err_ = path + ": no cabinet descriptor (and no sibling data1.hdr)"; return false; }
+        std::error_code ec;
+        uint64_t hdrSize = fs::file_size(fs::path(hdrPath), ec);
+        if (ec || hdrSize < 0x60 || hdrSize > (64u << 20)) { err_ = hdrPath + ": invalid header size"; return false; }
+        std::ifstream hin(fs::path(hdrPath), std::ios::binary);
+        std::vector<uint8_t> h((size_t)hdrSize);
+        hin.read((char *)h.data(), (std::streamsize)h.size());
+        if (!hin || u32(h, 0) != 0x28635349) { err_ = hdrPath + " is not an InstallShield header"; return false; }
+        uint32_t hcd = u32(h, 12);
+        if (!hcd || hcd + 0x30 > h.size()) { err_ = hdrPath + ": bad cabinet descriptor offset"; return false; }
+
+        for (int n = 1;; n++) {
+            std::string p = n == 1 ? path : sibling(path, n);
+            if (p.empty()) break;
+            std::ifstream v(fs::path(p), std::ios::binary);
+            std::vector<uint8_t> vh(0x40);
+            v.read((char *)vh.data(), (std::streamsize)vh.size());
+            if (!v || u32(vh, 0) != 0x28635349) { err_ = p + " is not a cabinet volume"; return false; }
+            Volume vol;
+            vol.path = p;
+            vol.first = u32(vh, 0x1C), vol.last = u32(vh, 0x20);
+            vols_.push_back(vol);
+        }
+
+        size_t ft = (size_t)hcd + u32(h, hcd + 0x0C);
+        uint32_t ndir = u32(h, hcd + 0x1C), nfile = u32(h, hcd + 0x28);
+        uint32_t ftOff2 = u32(h, hcd + 0x2C);
+        if (ndir > 4096 || nfile > 65536 || ft + 4ull * ndir > h.size() ||
+            ft + ftOff2 + 0x57ull * nfile > h.size()) {
+            err_ = hdrPath + ": bad IS6/7 file table";
+            return false;
+        }
+        std::vector<std::string> dirs;
+        dirs.reserve(ndir);
+        for (uint32_t i = 0; i < ndir; i++) dirs.push_back(cstr(h, ft + u32(h, ft + 4 * i)));
+        for (uint32_t i = 0; i < nfile; i++) {
+            size_t fd = ft + ftOff2 + (size_t)i * 0x57u;
+            uint16_t flags = u16(h, fd);
+            if (flags & 8) continue;                     // unused/invalid entry
+            uint64_t expSz = u64(h, fd + 2);
+            uint64_t cmpSz = u64(h, fd + 10);
+            uint64_t doff = u64(h, fd + 18);
+            uint32_t nameOff = u32(h, fd + 0x3A);
+            uint16_t di = u16(h, fd + 0x3E);
+            uint16_t vol = u16(h, fd + 0x55);
+            std::string name = cstr(h, ft + nameOff);
+            if (name.empty()) continue;
+            if (doff == 0 && expSz > 0) continue;        // external file stored outside dataN.cab
+            CabFile f;
+            f.index = i;
+            f.flags = flags;
+            f.name = name;
+            f.dir = di < dirs.size() ? dirs[di] : "";
+            f.size = expSz;
+            f.packed = (flags & 4) ? cmpSz : expSz;
+            f.offset = doff;
+            f.volume = vol ? vol : 1;
+            files_.push_back(f);
+        }
+        if (files_.empty()) { err_ = hdrPath + ": no files"; return false; }
+        return true;
+    }
+
     if (!cd || !cdsize || cdsize > (64u << 20)) { err_ = path + ": no cabinet descriptor"; return false; }
     std::vector<uint8_t> desc(0x30);                     // the descriptor, then it and the file table
     in.seekg(cd);
@@ -113,29 +185,36 @@ bool Is5Cab::open(const std::string &path) {
     return true;
 }
 
-bool Is5Cab::bytes(const Volume &v, uint32_t offset, uint32_t n, std::vector<uint8_t> &out) {
+bool Is5Cab::bytes(const Volume &v, uint64_t offset, uint64_t n, std::vector<uint8_t> &out) {
     std::ifstream in(fs::path(v.path), std::ios::binary);
     size_t at = out.size();
-    out.resize(at + n);
-    in.seekg(offset);
-    in.read((char *)out.data() + at, n);
+    out.resize(at + (size_t)n);
+    in.seekg((std::streamoff)offset, std::ios::beg);
+    in.read((char *)out.data() + at, (std::streamsize)n);
     return (bool)in;
 }
 
 bool Is5Cab::read(const CabFile &f, std::vector<uint8_t> &out) {
-    std::vector<uint8_t> raw;                            // the packed stream, both parts of a split file
-    size_t v = 0;
-    while (v < vols_.size() && !(f.index >= vols_[v].first && f.index <= vols_[v].last)) v++;
-    if (v == vols_.size()) { err_ = f.name + ": in no volume (one missing?)"; return false; }
-    bool split = v + 1 < vols_.size() && f.index == vols_[v].last && vols_[v].lastPacked && vols_[v + 1].first == f.index;
-    if (split) {
-        if (!bytes(vols_[v], vols_[v].lastOffset, vols_[v].lastPacked, raw) ||
-            !bytes(vols_[v + 1], vols_[v + 1].firstOffset, vols_[v + 1].firstPacked, raw)) { err_ = f.name + ": short read"; return false; }
-    } else if (!bytes(vols_[v], f.offset, f.packed, raw)) {
-        err_ = f.name + ": short read";
-        return false;
-    }
     out.clear();
+    if (f.size == 0) return true;
+    std::vector<uint8_t> raw;                            // the packed stream, both parts of a split file
+    if (f.volume > 0) {                                  // IS6/7 explicit 1-indexed volume
+        size_t v = (size_t)(f.volume - 1);
+        if (v >= vols_.size()) { err_ = f.name + ": missing cabinet volume " + std::to_string(f.volume); return false; }
+        if (!bytes(vols_[v], f.offset, f.packed, raw)) { err_ = f.name + ": short read"; return false; }
+    } else {
+        size_t v = 0;
+        while (v < vols_.size() && !(f.index >= vols_[v].first && f.index <= vols_[v].last)) v++;
+        if (v == vols_.size()) { err_ = f.name + ": in no volume (one missing?)"; return false; }
+        bool split = v + 1 < vols_.size() && f.index == vols_[v].last && vols_[v].lastPacked && vols_[v + 1].first == f.index;
+        if (split) {
+            if (!bytes(vols_[v], vols_[v].lastOffset, vols_[v].lastPacked, raw) ||
+                !bytes(vols_[v + 1], vols_[v + 1].firstOffset, vols_[v + 1].firstPacked, raw)) { err_ = f.name + ": short read"; return false; }
+        } else if (!bytes(vols_[v], f.offset, f.packed, raw)) {
+            err_ = f.name + ": short read";
+            return false;
+        }
+    }
     if (!(f.flags & 4)) {                                // stored
         out.assign(raw.begin(), raw.begin() + std::min<size_t>(f.size, raw.size()));
         return out.size() == f.size;

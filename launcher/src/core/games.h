@@ -43,8 +43,9 @@ std::vector<std::string> steamGtaInstalls();           // GTA's (steamInstalls("
 std::vector<std::string> steamInstalls(const std::string &id);   // gta1 or gta2: Steam's copies of it
 std::string gameExe(const std::string &id);            // the program joyride is made from (gta1, gta2), "" if not installed
 
-// The 2002 executable joyride is a recompilation of
+// The 2002 GTA 1 and 2004 GTA 2 executables joyride is a recompilation of
 extern const char *const kGtaExeSha1;
+extern const char *const kGta2ExeSha1;
 std::string sha1File(const std::string &path);
 // Strict verification of WINO/Grand Theft Auto.exe: returns false with an
 // actionable errOut on SecuROM 2004, pure DOS 1997, or 1997 CD (.reloc) EXEs.
