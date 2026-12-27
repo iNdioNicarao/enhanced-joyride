@@ -1,0 +1,30 @@
+name: Notify Quiver Launcher on Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to notify Quiver about (e.g. v2.0-macos-preview.3)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  notify-quiver:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Trigger Quiver release check and close referenced feedback
+        env:
+          QUIVER_TOKEN: ${{ secrets.QUIVER_TOKEN }}
+          QUIVER_RELEASE_BODY: ${{ github.event.release.body || '' }}
+          RELEASE_TAG: ${{ github.event.inputs.tag || github.event.release.tag_name }}
+        run: |
+          chmod +x tools/quiver-cli.sh
+          ./tools/quiver-cli.sh release-notify "$RELEASE_TAG"
